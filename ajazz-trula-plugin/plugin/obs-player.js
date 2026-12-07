@@ -8,7 +8,7 @@ async function(token,command,patch) {
       if(key) { const fiber=node[key]; root=fiber.stateNode?.current || fiber; break; }
     }
     if(!root) throw Error('React root unavailable');
-    let player, playback, settings, settingsProvider, queryClient;
+    let player, playback, settings, settingsProvider, queryClient, trackControls, ordersProvider;
     const stack=[root], seen=new Set();
     while(stack.length) {
       const fiber=stack.pop(); if(!fiber || seen.has(fiber)) continue; seen.add(fiber);
@@ -16,6 +16,8 @@ async function(token,command,patch) {
       if(v?.settings?.panel && v?.settings?.source) {settings=v.settings;settingsProvider=v;}
       if(v && typeof v.getQueryCache==='function' && typeof v.invalidateQueries==='function') queryClient=v;
       if(v && typeof v.dispatch==='function' && v.state && 'currentTrack' in v.state && typeof v.setNextTrack==='function') player=v;
+      if(v && typeof v.setCurrentTrack==='function' && typeof v.receivedTrack==='function') trackControls=v;
+      if(v && Array.isArray(v.orders) && typeof v.fetchNextPage==='function') ordersProvider=v;
       // Trula keeps playback in useSyncExternalStore, separate from its player context.
       for(let hook=fiber.memoizedState, n=0;hook && n<100;hook=hook.next,n++) {
         const snapshot=hook.memoizedState;
@@ -25,48 +27,88 @@ async function(token,command,patch) {
       if(fiber.sibling) stack.push(fiber.sibling);
     }
     if(!player || !playback || !settings || !queryClient) throw Error('Player providers unavailable');
-    return {player,playback,settings,settingsProvider,queryClient};
+    return {player,playback,settings,settingsProvider,queryClient,trackControls,ordersProvider};
   }
   const initial=contexts();
   const before=initial.player.state.currentTrack?.id;
   let expected,queuedRequestId=null;
-  let queueDone=false;
-  if(command==='enqueue') {
-    if(!patch || !/^[A-Za-z0-9-]{1,100}$/.test(patch.requestId))throw Error('Некорректная заявка.');
-    const input=new URL(patch.url), host=input.hostname;
+  async function enqueue(request) {
+    const redeemedAt=Date.parse(request?.redeemedAt), user=request?.user?.toLowerCase();
+    if(!request || !/^[A-Za-z0-9-]{1,100}$/.test(request.requestId) || !user || !Number.isFinite(redeemedAt))throw Error('Некорректная заявка.');
+    const input=new URL(request.url), host=input.hostname;
     let externalId='',platform='';
     if(input.protocol!=='https:' || input.username || input.password || input.port)throw Error('Неподдерживаемая ссылка.');
     if(host==='youtu.be'){externalId=input.pathname.slice(1);platform='youtube';}
     else if(host==='vk.com'){const m=input.pathname.match(/^\/video(-?[0-9]+_[0-9]+)$/);if(m){externalId=m[1];platform='vk';}}
     if((platform==='youtube' && !/^[A-Za-z0-9_-]{11}$/.test(externalId)) || !platform)throw Error('Неподдерживаемая ссылка.');
-    const receiptsKey='AjazzTrulaAcceptedRequests.v1',queueKey='ForwardTracks';
-    const storedArray=key=>{const raw=localStorage.getItem(key);return !raw||raw==='undefined'||raw==='null'?[]:JSON.parse(raw);};
-    let queue,receipts;
-    try {queue=storedArray(queueKey);receipts=storedArray(receiptsKey);}catch {throw Error('Очередь Trula повреждена. Обновите панель.');}
-    if(!Array.isArray(queue) || !Array.isArray(receipts))throw Error('Неизвестный формат очереди Trula.');
-    if(receipts.includes(patch.requestId) || queue.some(x=>x?._ajazzRequestId===patch.requestId)) {
-      queuedRequestId=patch.requestId;queueDone=true;
-    }else {
-      if(queue.length>=30)throw Error('В очереди следующих треков уже 30 записей.');
-      const response=await fetch('/api/v1/playlist/search?limit=20&offset=0&query='+encodeURIComponent(patch.url),{headers:{token}});
-      if(!response.ok)throw Error('Trula не смогла найти трек по ссылке.');
-      const result=await response.json();
-      const found=(result.data||[]).filter(x=>x.type==='track').map(x=>x.data).find(x=>x?.platform===platform && String(x.externalId)===externalId);
-      if(!found || found.id==null || !found.title)throw Error('Trula не нашла указанный трек.');
-      // Trula consumes ForwardTracks before selecting a new order/background track.
-      // The playlist marker selects music playback/volume, but no playlist is written to the server.
-      const entry={id:'ajazz-'+patch.requestId,track:found,playlist:{id:null,title:'Принятые заявки',type:'playlist'},_ajazzRequestId:patch.requestId};
-      // Re-read immediately before append so a track ending during the search cannot be resurrected.
-      queue=storedArray(queueKey);receipts=storedArray(receiptsKey);
-      if(!Array.isArray(queue) || queue.length>=30 || !Array.isArray(receipts))throw Error('Очередь Trula изменилась. Повторите нажатие.');
-      if(!receipts.includes(patch.requestId) && !queue.some(x=>x?._ajazzRequestId===patch.requestId)) {
-        localStorage.setItem(queueKey,JSON.stringify([...queue,entry]));
-        localStorage.setItem(receiptsKey,JSON.stringify([...receipts,patch.requestId].slice(-1000)));
-        if(!contexts().player.state.currentTrack)contexts().player.setNextTrack();
+    const receiptsKey='AjazzTrulaAcceptedRequests.v1';
+    let receipts;
+    try {receipts=JSON.parse(localStorage.getItem(receiptsKey))??[];}catch {throw Error('Не удалось прочитать историю добавленных заявок.');}
+    if(!Array.isArray(receipts))throw Error('Не удалось прочитать историю добавленных заявок.');
+    if(receipts.includes(request.requestId))return request.requestId;
+    if(!initial.ordersProvider || !initial.trackControls)throw Error('Очередь заказов Trula пока недоступна.');
+
+    // The panel can requeue an existing order by ID. Match the Twitch redemption to its event.
+    const matches=new Set(), cursors=new Set(), pageSize=50, timeTolerance=60000;
+    const eventTime=value=>Date.parse(typeof value==='string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value)?value.replace(' ','T')+'Z':value);
+    const signal=AbortSignal.timeout(3500);
+    let cursor;
+    do {
+      const query=new URLSearchParams({limit:pageSize,donates:false,redemptions:true});
+      if(cursor)query.set('before',cursor);
+      const response=await fetch('/api/v1/widget/panel/events?'+query,{headers:{token},signal});
+      if(!response.ok)throw Error('Не удалось прочитать историю заявок Trula.');
+      const {data:events}=await response.json();
+      if(!Array.isArray(events))throw Error('Не удалось прочитать историю заявок Trula.');
+      for(const item of events) {
+        const track=item.order?.track;
+        if(item.type==='redemption' && item.initiator?.platform==='twitch' &&
+           item.initiator.displayName?.toLowerCase()===user &&
+           Math.abs(eventTime(item.createDttm)-redeemedAt)<=timeTolerance &&
+           track?.platform===platform && String(track.externalId)===externalId && item.order.id) {
+          matches.add(String(item.order.id));
+        }
       }
-      queuedRequestId=patch.requestId;queueDone=true;
+      if(events.length<pageSize)break;
+      const last=events[events.length-1];
+      if(eventTime(last.createDttm)<redeemedAt-timeTolerance)break;
+      cursor=last.id;
+      if(!cursor || cursors.has(cursor))throw Error('Не удалось прочитать историю заявок Trula.');
+      cursors.add(cursor);
+    } while(matches.size<2);
+    if(matches.size===0)throw Error('В истории Trula нет заказа для этой заявки.');
+    if(matches.size!==1)throw Error('В истории Trula несколько совпадающих заказов для этой заявки.');
+    const [orderId]=matches;
+    const current=contexts();
+    if(!current.ordersProvider || !current.trackControls)throw Error('Очередь заказов Trula пока недоступна.');
+    const isOrder=track=>track && !track.playlist;
+    const isRequestedOrder=track=>isOrder(track) && String(track.id)===orderId;
+    const orders=current.ordersProvider.orders;
+    const canStart=!isOrder(current.trackControls.currentTrack) && !orders.some(order=>String(order.id)!==orderId);
+    if(!isRequestedOrder(current.trackControls.currentTrack) && !orders.some(isRequestedOrder)) {
+      const response=await fetch('/api/v1/widget/panel/orders/actions/add',{
+        method:'POST',headers:{token,'Content-Type':'application/json'},body:JSON.stringify({orderId}),signal
+      });
+      if(!response.ok)throw Error('Trula не подтвердила добавление заказа.');
     }
-  } else if(command==='patch') {
+    localStorage.setItem(receiptsKey,JSON.stringify([...receipts,request.requestId].slice(-1000)));
+    if(canStart) {
+      // Wait for the panel's native queue update and recheck in case an older order started meanwhile.
+      for(let i=0;i<20;i++) {
+        const {trackControls,ordersProvider}=contexts();
+        if(!trackControls || !ordersProvider || isOrder(trackControls.currentTrack))break;
+        const [first]=ordersProvider.orders;
+        if(first) {
+          if(isRequestedOrder(first))trackControls.setCurrentTrack(first);
+          break;
+        }
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+    }
+    return request.requestId;
+  }
+  if(command==='enqueue') queuedRequestId=await enqueue(patch);
+  else if(command==='patch') {
     const response=await fetch('/api/v1/widget/panel/',{method:'PATCH',headers:{token,'Content-Type':'application/json'},body:JSON.stringify(patch)});
     if(!response.ok) throw Error('Settings rejected');
     // Manual volume sliders leave an optimistic overlay over the query data.
@@ -79,19 +121,13 @@ async function(token,command,patch) {
     if(!initial.player.state.currentTrack) throw Error('No track');
     expected=!initial.playback.isPlaying;
     initial.player.dispatch({type:expected?'PLAY':'PAUSE'});
-  } else if(command==='skipOrder') {
-    const current=initial.player.state.currentTrack;
-    if(!current || current.playlist || !current.id) throw Error('Сейчас не играет заказ из очереди.');
-    const response=await fetch('/api/v1/widget/panel/orders/actions/delete',{method:'POST',headers:{token,'Content-Type':'application/json'},body:JSON.stringify({orderId:current.id})});
-    if(!response.ok) throw Error('Trula не подтвердила удаление заказа из очереди.');
-    if(contexts().player.state.currentTrack?.id===current.id) initial.player.setNextTrack();
   } else if(command==='nextTrack') initial.player.setNextTrack();
   else if(command==='prevTrack') initial.player.setPrevTrack();
   else if(command!=='read') throw Error('Unknown command');
   for(let i=0;i<40;i++) {
     const {player,playback,settings}=contexts();
     const applied=command==='patch' ? Object.entries(patch).every(([section,fields])=>Object.entries(fields).every(([key,v])=>settings[section]?.[key]===v)) : expected!==undefined ? playback.isPlaying===expected : player.state.currentTrack?.id!==before;
-    if(command==='read' || queueDone || applied) {
+    if(command==='read' || queuedRequestId || applied) {
       const track=player.state.currentTrack?.track;
       return {...settings,queuedRequestId,playing:playback.isPlaying,hasTrack:!!player.state.currentTrack,isPlaylistTrack:!!player.state.currentTrack?.playlist,track:track?{title:track.title,platform:track.platform,externalId:track.externalId}:null};
     }

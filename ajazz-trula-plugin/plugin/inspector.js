@@ -51,7 +51,8 @@ function request(command,message){
 document.getElementById('connect').onclick=()=>request('openConnection','Открываю окно подключения…');
 document.getElementById('obs').onclick=()=>{showNotice('obs-launch-feedback','Проверяю запуск OBS…');request('startObs','Проверяю запуск OBS…');};
 document.getElementById('reset').onclick=()=>request('resetConnection','Сбрасываю подключение…');
-function loadChatSettings(){renderDescription();renderRequests({});document.getElementById('message-format').value=settings.messageFormat||'both';document.getElementById('music-command').value=settings.musicCommand||'togglePlay';
+function musicCommand(){return ['prevTrack','togglePlay','nextTrack'].includes(settings.musicCommand)?settings.musicCommand:'togglePlay';}
+function loadChatSettings(){renderDescription();renderRequests({});document.getElementById('message-format').value=settings.messageFormat||'both';document.getElementById('music-command').value=musicCommand();
  document.getElementById('first-level').value=settings.firstLevel??50;document.getElementById('second-level').value=settings.secondLevel??10;
  document.getElementById('volume-output').value=settings.volumeOutput||'source';document.getElementById('volume-direction').value=settings.direction||'up';document.getElementById('volume-step').value=settings.step??5;
 }
@@ -121,13 +122,13 @@ function renderChatStatus(payload){
 function renderDescription(){
  const kind=(action||'').split('.').pop();
  const descriptions={
-  playback:({togglePlay:'Приостанавливает музыку в панели Trula в OBS. Повторное нажатие продолжает воспроизведение.',nextTrack:'Переключает музыку на следующий трек в панели Trula в OBS.',skipOrder:'[Бета].Удаляет текущий заказ из очереди Trula и включает следующий трек. Баллы канала не возвращаются. Если играет плейлист, очередь не меняется.',prevTrack:'Переключает музыку на предыдущий трек в панели Trula в OBS.'})[settings.musicCommand||'togglePlay'],
+  playback:({togglePlay:'Приостанавливает музыку в панели Trula в OBS. Повторное нажатие продолжает воспроизведение.',nextTrack:'Переключает музыку на следующий трек в панели Trula в OBS.',prevTrack:'Переключает музыку на предыдущий трек в панели Trula в OBS.'})[musicCommand()],
   stream:'Выключает музыку Trula на стриме. Повторное нажатие возвращает прежнюю громкость. Звук у вас не меняется.',
   monitor:'Выключает музыку в вашей панели Trula. Повторное нажатие возвращает прежнюю громкость. Звук на стриме не меняется.',
   streamlevels:'Переключает громкость музыки на стриме между уровнями 1 и 2. Если текущая громкость отличается от уровня 1, нажатие устанавливает уровень 1. Звук у вас не меняется.',
   monitorlevels:'Переключает громкость музыки у вас между уровнями 1 и 2. Если текущая громкость отличается от уровня 1, нажатие устанавливает уровень 1. Звук на стриме не меняется.',
   volumestep:'Каждое нажатие увеличивает или уменьшает громкость музыки выбранного выхода на заданный шаг. Границы — 0–100%; на кнопке отображается MIN или MAX при их достижении.',
-  requests:'[Бета]. По нажатию добавляет последнюю заявку выбранной музыкальной награды Twitch в очередь следующих треков. Текущий трек не прерывается, плейлисты не меняются. Используйте для отклонённых Trula заявок: статус их выполнения в Twitch не меняется. Учитываются заявки после запуска плагина, не старше 30 минут.',
+  requests:'[Бета]. Добавляет последний заказ выбранной награды Twitch из истории Trula в общую очередь. Если заказов нет, заявка сразу переключает воспроизведение с фонового плейлиста. Учитываются заявки после запуска плагина, не старше 30 минут.',
   chat:'Отправляет текущий трек в чат вашего авторизованного аккаунта Twitch. Выберите название, ссылку или оба варианта. Если данных нет, в сообщение добавляется пояснение.',
   next:'Включает следующий трек в панели Trula в OBS.',
   previous:'Включает предыдущий трек в панели Trula в OBS.',

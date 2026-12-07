@@ -86,7 +86,7 @@ public sealed class ObsBridge {
                 if(message.ContainsKey("error"))throw new Exception("Панель Trula изменилась или ещё загружается. Обновите панель OBS и повторите.");
                 if(result.ContainsKey("exceptionDetails")) {
                     string reason=Json.Text(Json.Child(Json.Child(result,"exceptionDetails"),"exception"),"description").Split('\n')[0].Replace("Error: ","").Trim();
-                    string[] known={"Некорректная заявка.","Неподдерживаемая ссылка.","Очередь Trula повреждена. Обновите панель.","Неизвестный формат очереди Trula.","В очереди следующих треков уже 30 записей.","Trula не смогла найти трек по ссылке.","Trula не нашла указанный трек.","Очередь Trula изменилась. Повторите нажатие.","Сейчас не играет заказ из очереди.","Trula не подтвердила удаление заказа из очереди."};
+                    string[] known={"Некорректная заявка.","Неподдерживаемая ссылка.","Не удалось прочитать историю добавленных заявок.","Очередь заказов Trula пока недоступна.","Не удалось прочитать историю заявок Trula.","В истории Trula нет заказа для этой заявки.","В истории Trula несколько совпадающих заказов для этой заявки.","Trula не подтвердила добавление заказа."};
                     if(Array.IndexOf(known,reason)>=0)throw new Exception(reason);
                     throw new Exception("Панель Trula изменилась или ещё загружается. Обновите панель OBS и повторите.");
                 }

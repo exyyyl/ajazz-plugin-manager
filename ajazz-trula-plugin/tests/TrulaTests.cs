@@ -17,7 +17,40 @@ public class TrulaTests {
     static int count;
     static void Equal(object a, object b) { if(!Equals(a,b)) throw new Exception("Expected "+b+", got "+a); count++; }
     static void Reject(Action action) { try { action(); } catch { count++; return; } throw new Exception("Expected rejection"); }
+
+    static void CheckMuteAfterTokenRotation() {
+        string oldKey = Commands.Hash("00000000-0000-0000-0000-000000000001");
+        string newKey = Commands.Hash("00000000-0000-0000-0000-000000000002");
+        var saved = new Dictionary<string,object>();
+        var monitor = Commands.Configure("com.projectdeck.trula.monitor", new Dictionary<string,object>());
+        var state = Json.Decode("{\"panel\":{\"orderVolume\":30,\"playlistVolume\":0,\"eventVolume\":75},\"source\":{\"orderVolume\":70,\"playlistVolume\":20}}");
+        var oldRestore = Json.Child(saved, oldKey);
+        var muted = Commands.Preview(state, monitor, oldRestore);
+        Commands.Plan(state, monitor, oldRestore);
+        saved[oldKey] = oldRestore;
+
+        var newRestore = Json.Child(saved, newKey);
+        var patch = Commands.Plan(muted, monitor, newRestore);
+        Equal(Json.Child(patch,"panel")["orderVolume"],50);
+        Equal(Json.Child(patch,"panel")["playlistVolume"],50);
+        Equal(Json.Child(patch,"panel").ContainsKey("eventVolume"),false);
+        Equal(patch.ContainsKey("source"),false);
+        var preview = Commands.Preview(muted, monitor, newRestore);
+        Equal(Commands.Audible(preview, monitor),true);
+        Equal(Json.Child(preview,"panel")["eventVolume"],75);
+        Equal(Json.Child(preview,"source")["orderVolume"],70);
+
+        var partialRestore = new Dictionary<string,object>{{"panel.playlistVolume",0}};
+        patch = Commands.Plan(muted, monitor, partialRestore);
+        Equal(Json.Child(patch,"panel")["orderVolume"],50);
+        Equal(Json.Child(patch,"panel")["playlistVolume"],0);
+        patch = Commands.Plan(muted, monitor, Json.Child(saved, oldKey));
+        Equal(Json.Child(patch,"panel")["orderVolume"],30);
+        Equal(Json.Child(patch,"panel")["playlistVolume"],0);
+    }
+
     public static int Main() {
+        CheckMuteAfterTokenRotation();
         ObsGuard.CheckAbi();
         Equal(ObsLaunch.Arguments(""),"--remote-debugging-port=17936 --remote-debugging-address=127.0.0.1");
         Equal(ObsLaunch.Arguments("--profile \"Streaming\" --collection \"Live Scene\""),"\"--profile\" \"Streaming\" \"--collection\" \"Live Scene\" --remote-debugging-port=17936 --remote-debugging-address=127.0.0.1");
@@ -33,7 +66,6 @@ public class TrulaTests {
         Equal(Json.Child(p,"panel")["orderVolume"],0); Equal(restore["source.orderVolume"],70); Equal(Json.Child(p,"panel").ContainsKey("eventVolume"),false);
         var muted=Json.Decode(Json.Encode(p)); var persisted=Json.Decode(Json.Encode(restore));
         p=Commands.Plan(muted,cfg,persisted); Equal(Json.Child(p,"panel")["orderVolume"],30); Equal(Json.Child(p,"panel")["playlistVolume"],0); Equal(Json.Child(p,"source")["playlistVolume"],20);
-        Reject(()=>Commands.Plan(muted,cfg,new Dictionary<string,object>()));
         cfg["command"]="volumeDown"; cfg["step"]="100"; cfg["output"]="panel"; cfg["media"]="orders";
         p=Commands.Plan(state,cfg,restore); Equal(Json.Child(p,"panel")["orderVolume"],0); Equal(p.ContainsKey("source"),false); Equal(Json.Child(p,"panel").Count,1);
         cfg["command"]="autoplay"; p=Commands.Plan(state,cfg,restore); Equal(Json.Child(p,"panel")["isAutoplay"],false);
@@ -56,6 +88,7 @@ public class TrulaTests {
         Equal(Commands.Configure("com.projectdeck.trula.playback",original)["command"],"togglePlay");
         Equal(Commands.Configure("com.projectdeck.trula.playback",Json.Decode("{\"musicCommand\":\"nextTrack\"}"))["command"],"nextTrack");
         Equal(Commands.Configure("com.projectdeck.trula.playback",Json.Decode("{\"musicCommand\":\"prevTrack\"}"))["command"],"prevTrack");
+        Equal(Commands.Configure("com.projectdeck.trula.playback",Json.Decode("{\"musicCommand\":\"skipOrder\"}"))["command"],"togglePlay");
         Equal(Commands.Configure("com.projectdeck.trula.playback",Json.Decode("{\"musicCommand\":\"unknown\"}"))["command"],"togglePlay");
         Equal(Commands.Configure("com.projectdeck.trula.next",original)["command"],"nextTrack");
         Equal(Commands.Configure("com.projectdeck.trula.previous",original)["command"],"prevTrack");
@@ -130,7 +163,6 @@ public class TrulaTests {
         preview=Commands.Preview(silent,previewConfig,previewRestore);
         Equal(Json.Child(preview,"panel")["orderVolume"],42);Equal(Json.Child(preview,"panel")["playlistVolume"],15);
         Equal(Json.Child(silent,"panel")["orderVolume"],0);
-        Reject(()=>Commands.Preview(silent,previewConfig,new Dictionary<string,object>()));
         Equal(TrackLink.Canonical("https://www.youtube.com/watch?v=dMMUH_ZpbB0&t=10"),"https://youtu.be/dMMUH_ZpbB0");
         Equal(TrackLink.Canonical("https://vkvideo.ru/video-12_34"),"https://vk.com/video-12_34");
         Equal(TrackLink.Extract("Вот трек: https://youtu.be/dMMUH_ZpbB0)."),"https://youtu.be/dMMUH_ZpbB0");

@@ -1,0 +1,53 @@
+name: Tru-La tests
+
+on:
+  push:
+    paths:
+      - 'ajazz-trula-plugin/**'
+      - '.github/workflows/trula-tests.yml'
+  pull_request:
+    paths:
+      - 'ajazz-trula-plugin/**'
+      - '.github/workflows/trula-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: ajazz-trula-plugin
+
+jobs:
+  plugin:
+    name: Windows installer and C# tests
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and verify Windows installer
+        shell: powershell
+        run: .\Build-Release.ps1
+      - name: Upload Windows release files
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: trula-windows-release
+          path: |
+            ajazz-trula-plugin/release/Ajazz-Trula-Setup.exe
+            ajazz-trula-plugin/release/Ajazz-Trula-Installer.zip
+            ajazz-trula-plugin/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  obs-player:
+    name: OBS player adapter tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node --test tests/obs-player.test.cjs

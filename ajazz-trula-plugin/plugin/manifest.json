@@ -4,7 +4,7 @@
   "CodePathWin": "TrulaPlugin.exe",
   "Author": "projectDECK",
   "CategoryIcon": "images/trula",
-  "Version": "0.4.1",
+  "Version": "0.4.3",
   "OS": [
     {
       "MinimumVersion": "10",

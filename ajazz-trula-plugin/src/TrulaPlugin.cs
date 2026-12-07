@@ -35,6 +35,8 @@ public static class Diagnostics {
 }
 
 public static class Commands {
+    const int DefaultUnmuteVolume = 50;
+
     public static string ConnectionMessage(bool configured,bool ready,string detail) {
         if(!configured) return "Подключите Trula кнопкой «Подключить Trula».";
         return ready?"Trula подключена к OBS.":"Ссылка сохранена. "+detail;
@@ -54,7 +56,7 @@ public static class Commands {
         }
         if (action == "com.projectdeck.trula.playback") {
             string selected=Json.Text(settings,"musicCommand","togglePlay");
-            effective["command"] = new[]{"togglePlay","nextTrack","prevTrack","skipOrder"}.Contains(selected)?selected:"togglePlay";
+            effective["command"] = new[]{"togglePlay","nextTrack","prevTrack"}.Contains(selected)?selected:"togglePlay";
         }
         if (action == "com.projectdeck.trula.next") effective["command"] = "nextTrack";
         if (action == "com.projectdeck.trula.previous") effective["command"] = "prevTrack";
@@ -102,10 +104,10 @@ public static class Commands {
         if (!patch.ContainsKey(field[0])) patch[field[0]] = new Dictionary<string, object>();
         Json.Child(patch, field[0])[field[1]] = value;
     }
-    // Mutates only the candidate restore dictionary. Caller commits it before a mute request.
     public static int Level(Dictionary<string,object> cfg,string key,int fallback) {
         int value;if(!int.TryParse(Json.Text(cfg,key,fallback.ToString()),out value) || value<0 || value>100)throw new Exception("Громкость должна быть от 0 до 100%.");return value;
     }
+    // Mutates only the candidate restore dictionary. Caller commits it before a mute request.
     public static Dictionary<string, object> Plan(Dictionary<string, object> state, Dictionary<string, object> cfg, Dictionary<string, object> restore) {
         var patch = new Dictionary<string, object>(); var command = Json.Text(cfg, "command", "mute");
         if (Flags.ContainsKey(command)) {
@@ -127,9 +129,11 @@ public static class Commands {
             if (command == "mute") {
                 if (!muted) { restore[key] = v; Put(patch, f, 0); }
                 else {
-                    object prior; if (!restore.TryGetValue(key, out prior)) throw new Exception("Нет сохранённой громкости. Сначала задайте звук в Trula.");
-                    int n = Convert.ToInt32(prior); if (n < 0 || n > 100) throw new Exception("Некорректная сохранённая громкость.");
-                    Put(patch, f, n);
+                    // A rotated token has no saved levels, even if Trula is still muted.
+                    object prior;
+                    int level = restore.TryGetValue(key, out prior) ? Convert.ToInt32(prior) : DefaultUnmuteVolume;
+                    if (level < 0 || level > 100) throw new Exception("Некорректная сохранённая громкость.");
+                    Put(patch, f, level);
                 }
             } else Put(patch, f, Math.Max(0, Math.Min(100, v + (command == "volumeUp" ? step : -step))));
         }
@@ -186,7 +190,7 @@ public class TrulaPlugin {
     async Task PaintGroup(string token,Dictionary<string,object> state,bool error=false) {
         string shared=Credentials.Read();
         foreach(var key in keys.ToArray()) {
-            if(Json.Text(key.Value,"token",shared)==token)await Artwork(key.Key,key.Value,state,error);
+            if(Json.Text(key.Value,"command")!="connect" && Json.Text(key.Value,"token",shared)==token)await Artwork(key.Key,key.Value,state,error);
         }
     }
     async Task<Dictionary<string,object>> ReadObs(string token,bool force=false) {
@@ -195,13 +199,35 @@ public class TrulaPlugin {
         Dictionary<string,object> cached;
         if(!force && confirmedStates.TryGetValue(token,out cached) && confirmedTimes.TryGetValue(token,out time) && (DateTime.UtcNow-time).TotalMilliseconds<350)return cached;
         Exception unavailable=null;
-        try {var state=await bridge.Read(token);Remember(token,state);obsReady=true;obsStatus="Trula подключена к OBS.";return state;}
+        try {var state=await bridge.Read(token);Remember(token,state);return state;}
         catch(Exception ex) {
-            obsReady=false;obsStatus=ex.Message;confirmedStates.Remove(token);confirmedTimes.Remove(token);
+            confirmedStates.Remove(token);confirmedTimes.Remove(token);
             connectionFailures[token]=ex.Message;failureTimes[token]=DateTime.UtcNow;
             unavailable=ex;
         }
         await PaintGroup(token,null,true);throw unavailable;
+    }
+    async Task CheckConnection() {
+        string token = Credentials.Read();
+        if (string.IsNullOrEmpty(token)) {
+            obsReady = false;
+            obsStatus = "Подключите Trula в настройках аккаунтов.";
+            return;
+        }
+        try {
+            await ReadObs(token);
+            if (!obsReady) Diagnostics.Write("OBS connection ready");
+            obsReady = true;
+            obsStatus = "Trula подключена к OBS.";
+        } catch (Exception ex) {
+            if (obsReady) Diagnostics.Write("OBS connection lost");
+            obsReady = false;
+            obsStatus = ex.Message;
+        }
+    }
+    async Task ShowConnection(string context, Dictionary<string,object> cfg) {
+        await Artwork(context,cfg,null);
+        await Status(context,Commands.ConnectionMessage(!string.IsNullOrEmpty(Credentials.Read()),obsReady,obsStatus));
     }
     [STAThread]
     static void Main(string[] args) {
@@ -242,7 +268,7 @@ public class TrulaPlugin {
         }
         if(command=="sendTrackToChat" && !TwitchChat.IsConnected())error=true;
         if(command=="acceptRequest" && (!TwitchRequests.Ready || string.IsNullOrEmpty(Json.Text(cfg,"rewardId"))))error=true;
-        string kind=command=="acceptRequest"?"request":command=="sendTrackToChat"?"chat":command=="skipOrder"?"skip":command=="nextTrack"?"next":command=="prevTrack"?"previous":command=="togglePlay"?"music":command=="mute" && output=="source"?"stream":command=="mute" && output=="panel"?"monitor":"control";
+        string kind=command=="acceptRequest"?"request":command=="sendTrackToChat"?"chat":command=="nextTrack"?"next":command=="prevTrack"?"previous":command=="togglePlay"?"music":command=="mute" && output=="source"?"stream":command=="mute" && output=="panel"?"monitor":"control";
         bool active=!error; string caption="ГОТОВО";
         if(new[]{"volumeToggle","volumeUp","volumeDown"}.Contains(command)) kind=output=="panel"?"monitor-volume":"stream-volume";
         if(error) caption="НЕТ СВЯЗИ";
@@ -261,9 +287,9 @@ public class TrulaPlugin {
     async Task Refresh(string context, Dictionary<string,object> cfg, bool execute) {
         if(Json.Text(cfg,"command")=="connect") {
             if(execute) ConnectionWindow.Open();
-            bool configured=!string.IsNullOrEmpty(Credentials.Read());
-            await Artwork(context,cfg,null);
-            await Status(context,Commands.ConnectionMessage(configured,obsReady,obsStatus));return;
+            await CheckConnection();
+            await ShowConnection(context,cfg);
+            return;
         }
         string failure = null,previewToken=null;
         var timing=System.Diagnostics.Stopwatch.StartNew();
@@ -285,12 +311,16 @@ public class TrulaPlugin {
                 string command = Json.Text(cfg,"command","mute");
                 if(command=="acceptRequest") {
                     var candidate=TwitchRequests.Candidate(Json.Text(cfg,"rewardId"));
-                    state=await bridge.Call(token,new {command="enqueue",patch=new {url=Json.Text(candidate,"url"),requestId=Json.Text(candidate,"id")}});
+                    var redeemedAt = new DateTime(Convert.ToInt64(candidate["time"]), DateTimeKind.Utc);
+                    state=await bridge.Call(token,new {command="enqueue",patch=new {
+                        url=Json.Text(candidate,"url"),requestId=Json.Text(candidate,"id"),
+                        user=Json.Text(candidate,"user"),redeemedAt=redeemedAt.ToString("o")
+                    }});
                     if(Json.Text(state,"queuedRequestId")!=Json.Text(candidate,"id"))throw new Exception("Добавление заявки в очередь не подтверждено.");
                     TwitchRequests.Complete(Json.Text(candidate,"id"));
                 }
                 else if(command=="sendTrackToChat") {await TwitchChat.Send(state,cfg);}
-                else if (new[]{"togglePlay","nextTrack","prevTrack","skipOrder"}.Contains(command)) {
+                else if (new[]{"togglePlay","nextTrack","prevTrack"}.Contains(command)) {
                     if (command=="togglePlay" && Json.Text(state,"hasTrack")=="False") throw new Exception("Очередь Trula пуста. Добавьте трек в панели.");
                     state = await bridge.Call(token,new {command});
                 } else {
@@ -316,7 +346,7 @@ public class TrulaPlugin {
                 if(key.Key==context || Json.Text(key.Value,"command")=="connect")continue;
                 if(Json.Text(key.Value,"token",Credentials.Read())==token)await Artwork(key.Key,key.Value,state);
             }
-            await Status(context,execute && Json.Text(cfg,"command")=="sendTrackToChat"?"Трек отправлен в чат Twitch.":execute && Json.Text(cfg,"command")=="acceptRequest"?"Заявка добавлена в очередь следующих треков.":execute?"Готово — состояние обновлено в OBS.":"Подключено к Trula в OBS.");
+            await Status(context,execute && Json.Text(cfg,"command")=="sendTrackToChat"?"Трек отправлен в чат Twitch.":execute && Json.Text(cfg,"command")=="acceptRequest"?"Заявка добавлена в очередь заказов Trula.":execute?"Готово — состояние обновлено в OBS.":"Подключено к Trula в OBS.");
         } catch (Exception ex) {
             bool chat=Json.Text(cfg,"command")=="sendTrackToChat";
             string message = ex is TaskCanceledException ? chat?"Twitch не подтвердил отправку. Проверьте чат перед повторным нажатием.":"Trula не ответила вовремя." : ex is HttpRequestException ? chat?"Нет соединения с Twitch.":"Нет соединения с Trula." : ex.Message;
@@ -357,7 +387,7 @@ public class TrulaPlugin {
                         }
                         await Status(ctx,"Подключение сброшено. Можно подключить Trula заново.");
                     }
-                    else if(command=="startObs") {string note="OBS запускается.";try {note=await bridge.StartObs();}catch(Exception ex){note=ex.Message;}await Status(ctx,note);}
+                    else if(command=="startObs") {string note;try {note=await bridge.StartObs();}catch(Exception ex){note=ex.Message;}await Status(ctx,note);}
                     Diagnostics.Write("inspector "+command);
                 }
             }
@@ -380,31 +410,36 @@ public class TrulaPlugin {
             return;
         }
         if (ev=="sendToPlugin" && payload.ContainsKey("startObs")) {
-            string message="OBS запущен. Дождитесь загрузки док-панели Trula.";
+            string message;
             try { message=await bridge.StartObs(); } catch(Exception ex) { message=ex.Message; }
             await Status(ctx,message); return;
         }
         var effective = Commands.Configure(actionId,Json.Child(payload,"settings"));
-        if (payload.ContainsKey("settings")) payload["settings"] = effective;
         if (ev == "didReceiveGlobalSettings") { global = Json.Child(payload,"settings"); globalsLoaded = true; return; }
         if (ev == "willDisappear") { keys.Remove(ctx); actionIds.Remove(ctx); artwork.Remove(ctx); return; }
-        if (ev == "willAppear" || ev == "didReceiveSettings") { keys[ctx] = Json.Child(payload,"settings"); await Refresh(ctx,keys[ctx],false); }
-        if (ev == "sendToPlugin" && payload.ContainsKey("check")) { keys[ctx] = Json.Child(payload,"settings"); await Refresh(ctx,keys[ctx],false); }
+        if (ev == "willAppear" || ev == "didReceiveSettings" || (ev == "sendToPlugin" && payload.ContainsKey("check"))) {
+            keys[ctx] = effective; await Refresh(ctx,effective,false);
+        }
         if (ev == "keyUp" || (ev=="sendToPlugin" && payload.ContainsKey("execute"))) {
             Diagnostics.Write("keyUp "+actionId);
-            keys[ctx] = Json.Child(payload,"settings"); await Refresh(ctx,keys[ctx],true);
+            keys[ctx] = effective; await Refresh(ctx,effective,true);
         }
     }
     async Task Poll() {
         while (socket.State == WebSocketState.Open) {
             await Task.Delay(500); if(Thread.VolatileRead(ref queuedClicks)>0 || !await gate.WaitAsync(0)) continue;
             try {
-                foreach(var key in keys.ToArray().Where(k=>(Json.Text(k.Value,"command")=="connect"))) await Refresh(key.Key,key.Value,false);
+                if (keys.Count == 0) continue;
+                await CheckConnection();
+                foreach(var key in keys.ToArray().Where(k=>Json.Text(k.Value,"command")=="connect")) await ShowConnection(key.Key,key.Value);
                 foreach(var group in keys.ToArray().Where(k=>!(Json.Text(k.Value,"command")=="connect")).GroupBy(k=>Json.Text(k.Value,"token",Credentials.Read()))) {
-                    if(string.IsNullOrWhiteSpace(group.Key)) {obsReady=false;obsStatus="Подключите Trula в настройках аккаунтов.";await PaintGroup(group.Key,null,true);continue;}
                     Dictionary<string,object> state=null;
-                    try {state=await ReadObs(Commands.Token(group.Key));} catch { }
-                    foreach(var k in group) {await Artwork(k.Key,k.Value,state,state==null);await Status(k.Key,obsStatus);}
+                    string message = "Подключите Trula в настройках аккаунтов.";
+                    if (!string.IsNullOrWhiteSpace(group.Key)) {
+                        try {state=await ReadObs(Commands.Token(group.Key)); message="Trula подключена к OBS.";}
+                        catch (Exception ex) {message=ex.Message;}
+                    }
+                    foreach(var k in group) {await Artwork(k.Key,k.Value,state,state==null);await Status(k.Key,message);}
                 }
             } finally { gate.Release(); }
         }
