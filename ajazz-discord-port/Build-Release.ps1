@@ -17,7 +17,11 @@ if ($BundleOfficialPlugin) {
 } else {
     Copy-Item -LiteralPath $nodePath -Destination "$stage\runtime\node.exe"
 }
-Copy-Item -LiteralPath "$PSScriptRoot\..\ajazz-twitch-port\third-party\NODE-LICENSE.txt" -Destination "$stage\runtime\NODE-LICENSE.txt"
+$nodeLicense = Join-Path (Split-Path -Parent $nodePath) 'LICENSE'
+if (!(Test-Path -LiteralPath $nodeLicense -PathType Leaf)) {
+    $nodeLicense = "$PSScriptRoot\..\ajazz-twitch-port\third-party\NODE-LICENSE.txt"
+}
+Copy-Item -LiteralPath $nodeLicense -Destination "$stage\runtime\NODE-LICENSE.txt"
 $utf8Bom = New-Object Text.UTF8Encoding($true)
 foreach ($file in @('Build-Plugin.ps1','Install-Plugin.ps1','Localize-Profiles.ps1')) {
     $full = Join-Path $stage $file

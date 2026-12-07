@@ -1,0 +1,41 @@
+name: Discord tests
+
+on:
+  push:
+    paths:
+      - 'ajazz-discord-port/**'
+      - '.github/workflows/discord-tests.yml'
+  pull_request:
+    paths:
+      - 'ajazz-discord-port/**'
+      - '.github/workflows/discord-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Windows importer and compatibility tests
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build and verify Windows importer
+        shell: powershell
+        working-directory: ajazz-discord-port
+        run: .\Build-Release.ps1
+      - name: Upload Windows release files
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: discord-windows-release
+          path: |
+            ajazz-discord-port/release/Ajazz-Discord-Setup.exe
+            ajazz-discord-port/release/Ajazz-Discord-Installer.zip
+            ajazz-discord-port/release/SHA256SUMS.txt
+          if-no-files-found: error

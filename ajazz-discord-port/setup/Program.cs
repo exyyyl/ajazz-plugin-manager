@@ -99,6 +99,8 @@ internal static class Program
             "Install-Plugin.ps1",
             "Build-Plugin.ps1",
             "Launcher.cs",
+            "ScreenSharePicker.cs",
+            "ScreenSharePI.js",
             "bridge.cjs",
             "compatibility.cjs",
             "ru.json",

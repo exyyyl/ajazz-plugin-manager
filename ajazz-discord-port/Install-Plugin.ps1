@@ -18,6 +18,12 @@ try {
         }
         $package = $bundled
     } else {
+        # An existing AJAZZ installation already has the original files needed by the importer.
+        if (-not $PSBoundParameters.ContainsKey('Source') -and
+            !(Test-Path -LiteralPath "$Source\ESDDiscord.exe" -PathType Leaf) -and
+            (Test-Path -LiteralPath "$destination\ESDDiscord.exe" -PathType Leaf)) {
+            $Source = $destination
+        }
         $nodePath = Join-Path $PSScriptRoot 'runtime\node.exe'
         if (!(Test-Path -LiteralPath $nodePath)) { $nodePath = (Get-Command node -ErrorAction Stop).Source }
         & "$PSScriptRoot\Build-Plugin.ps1" -Source $Source -Destination $package -NodePath $nodePath
