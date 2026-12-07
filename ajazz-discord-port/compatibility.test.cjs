@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeEvent } = require('./compatibility.cjs');
+const { normalizeEvent, screenShareActionId, screenShareImages, screenShareKeyAction } = require('./compatibility.cjs');
 test('normal keypad presses toggle instead of forcing the state supplied by AJAZZ', () => {
   for (const event of ['keyDown', 'keyUp']) {
     const message = { event, action: 'com.elgato.discord.mute', payload: { controller: '', isInMultiAction: false, state: 0, userDesiredState: 1, settings: { example: true } } };
@@ -28,4 +28,28 @@ test('global settings from AJAZZ get the registered plugin context without chang
  const settings={example:true};const message={event:'didReceiveGlobalSettings',payload:{settings}};
  normalizeEvent(message,'plugin-instance');assert.equal(message.context,'plugin-instance');assert.equal(message.payload.settings,settings);
  const present={event:'didReceiveGlobalSettings',context:'original',payload:{settings}};normalizeEvent(present,'other');assert.equal(present.context,'original');
+});
+
+test('screen share picker opens once when idle and forwards the press to stop an active share', () => {
+  const button = { state: 0 };
+  const press = {
+    event: 'keyDown', action: screenShareActionId,
+    payload: { state: 0, isInMultiAction: false, userDesiredState: 1, settings: { screenShareMode: 'picker' } },
+  };
+  assert.equal(screenShareKeyAction(press, button), 'ignore');
+  press.event = 'keyUp';
+  assert.equal(screenShareKeyAction(press, button), 'openPicker');
+
+  screenShareImages({ event: 'setState', payload: { state: 1 } }, button);
+  for (const event of ['keyDown', 'keyUp']) {
+    press.event = event;
+    normalizeEvent(press);
+    assert.equal(screenShareKeyAction(press, button), 'forward');
+    assert.equal('userDesiredState' in press.payload, false);
+  }
+
+  screenShareImages({ event: 'setState', payload: { state: 0 } }, button);
+  assert.equal(screenShareKeyAction(press, button), 'openPicker');
+  press.payload.settings.screenShareMode = 'foreground';
+  assert.equal(screenShareKeyAction(press, button), 'forward');
 });

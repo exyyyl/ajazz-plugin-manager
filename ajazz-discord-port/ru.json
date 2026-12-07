@@ -8,8 +8,6 @@
   "com.elgato.discord.pushto.talk": {"Name": "Говорить при нажатии", "Tooltip": "Удерживайте кнопку, чтобы говорить"},
   "com.elgato.discord.pushto.mute": {"Name": "Отключать микрофон при нажатии", "Tooltip": "Удерживайте кнопку, чтобы отключить микрофон"},
   "com.elgato.discord.setaudiodevice": {"Name": "Аудиоустройства", "Tooltip": "Выбрать устройства ввода и вывода звука"},
-  "com.elgato.discord.serverstats": {"Name": "Статистика сервера", "Tooltip": "Показать статистику участников и сообщений сервера"},
-  "com.elgato.discord.pushtotalktoggle": {"Name": "Режим микрофона", "Tooltip": "Переключить активацию по голосу и по нажатию", "States": [{"Name": "Активация по голосу"}, {"Name": "Активация по нажатию"}]},
   "com.elgato.discord.soundboard": {"Name": "Звуковая панель", "Tooltip": "Воспроизвести звук на звуковой панели Discord"},
   "com.elgato.discord.notifications": {"Name": "Уведомления", "Tooltip": "Показать последние уведомления"},
   "com.elgato.discord.uservolumecontrolbutton": {"Name": "Громкость участников", "Tooltip": "Управлять громкостью участников звонка"},
@@ -17,7 +15,7 @@
   "com.elgato.discord.volumecontrolbutton": {"Name": "Громкость устройств", "Tooltip": "Управлять громкостью аудиоустройств"},
   "com.elgato.discord.volumecontrol": {"Name": "Громкость устройств", "Tooltip": "Управлять громкостью аудиоустройств", "Encoder": {"TriggerDescription": {"Rotate": "Изменить громкость", "Push": "Выключить микрофон или звук", "Touch": "Выключить микрофон или звук"}}},
   "com.elgato.discord.videotoggle": {"Name": "Камера", "Tooltip": "Включить или выключить камеру в звонке", "States": [{"Name": "Включить камеру"}, {"Name": "Выключить камеру"}]},
-  "com.elgato.discord.streamtoggle": {"Name": "Демонстрация экрана", "Tooltip": "Включить или выключить демонстрацию экрана в звонке", "States": [{"Name": "Включить демонстрацию"}, {"Name": "Выключить демонстрацию"}]},
+  "com.elgato.discord.streamtoggle": {"Name": "Демонстрация экрана", "Tooltip": "Переключить демонстрацию или открыть выбор источника в звонке", "States": [{"Name": "Демонстрация выключена"}, {"Name": "Демонстрация включена"}]},
   "Localization": {
     "PI": {
       "AppWarning": "Запустите Discord",

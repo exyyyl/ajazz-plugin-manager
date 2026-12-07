@@ -17,9 +17,7 @@ $definitions = @(
     @('channel.text','textChannel','textchannel'),
     @('pushto.talk','pushToTalk','pushtotalk_0','pushtotalk_1'),
     @('pushto.mute','pushToMute','pushtomute_0','pushtomute_1'),
-    @('setaudiodevice','setAudioDevice','headphonesAndMicrophone'),
-    @('serverstats','serverStats','serverStats'),
-    @('pushtotalktoggle','voiceInputModeToggle','ptttoggle_0','ptttoggle_1'),
+    @('setaudiodevice','setAudioDevice','headphonesAndMicrophone','headphonesAndMicrophone_1'),
     @('soundboard','soundboard','soundboard'),
     @('notifications','notifications','notifications'),
     @('uservolumecontrolbutton','userVolumeControl','userVolumeControl'),
@@ -71,14 +69,28 @@ Copy-Item -LiteralPath "$PSScriptRoot\ru.json" -Destination $Destination
 $inspectorMain = Join-Path $Destination 'inspectors\main.js'
 $inspectorCode = [IO.File]::ReadAllText($inspectorMain)
 $languageSelection = "var language = info['application']['language'];"
-if (!$inspectorCode.Contains($languageSelection)) { throw 'Unsupported inspector language initialization. Update the localization patch.' }
+if (!$inspectorCode.Contains($languageSelection) -and !$inspectorCode.Contains("var language = 'ru';")) { throw 'Unsupported inspector language initialization. Update the localization patch.' }
 $inspectorCode = $inspectorCode.Replace($languageSelection, "var language = 'ru';")
+$screenShareBranch = [regex]'(else if \(action == "com\.elgato\.discord\.streamtoggle"\)\s*\{\s*var pi = new )(?:NeedsVoicePI|ScreenSharePI)(\(inUUID, language\);)'
+if (!$screenShareBranch.IsMatch($inspectorCode)) { throw 'Unsupported screen share inspector initialization.' }
+$inspectorCode = $screenShareBranch.Replace($inspectorCode, '${1}ScreenSharePI${2}', 1)
 [IO.File]::WriteAllText($inspectorMain, $inspectorCode, (New-Object Text.UTF8Encoding($false)))
+$inspectorIndex = Join-Path $Destination 'inspectors\index.html'
+$indexHtml = [IO.File]::ReadAllText($inspectorIndex)
+$needsVoiceScript = '<script type="text/javascript" src="needsVoicePI.js" ></script>'
+$screenShareScript = '<script src="screenSharePI.js"></script>'
+if (!$indexHtml.Contains($screenShareScript)) {
+    if (!$indexHtml.Contains($needsVoiceScript)) { throw 'Missing voice inspector script tag.' }
+    $indexHtml = $indexHtml.Replace($needsVoiceScript, "$needsVoiceScript`r`n`t$screenShareScript")
+    [IO.File]::WriteAllText($inspectorIndex, $indexHtml, (New-Object Text.UTF8Encoding($false)))
+}
+Copy-Item -LiteralPath "$PSScriptRoot\ScreenSharePI.js" -Destination "$Destination\inspectors\screenSharePI.js" -Force
 Copy-Item -LiteralPath "$PSScriptRoot\bridge.cjs" -Destination $Destination
 Copy-Item -LiteralPath "$PSScriptRoot\compatibility.cjs" -Destination $Destination
 Copy-Item -LiteralPath $NodePath -Destination "$Destination\node.exe"
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$automation = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $output = Join-Path ([System.IO.Path]::GetFullPath($Destination)) 'AjazzDiscord.exe'
-& $compiler /nologo /target:winexe "/out:$output" "$PSScriptRoot\Launcher.cs"
+& $compiler /nologo /target:winexe "/out:$output" "/r:$automation\UIAutomationClient.dll" "/r:$automation\UIAutomationTypes.dll" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\ScreenSharePicker.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Discord launcher compilation failed' }
 Write-Output "Built $Destination ($($actions.Count) keypad actions)"

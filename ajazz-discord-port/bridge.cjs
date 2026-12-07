@@ -2,8 +2,8 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
-const { normalizeEvent } = require('./compatibility.cjs');
+const { execFile, spawn } = require('node:child_process');
+const { normalizeEvent, readFrame, screenShareActionId, screenShareKeyAction, screenShareImages } = require('./compatibility.cjs');
 const args = process.argv.slice(2);
 const portIndex = args.indexOf('-port') + 1;
 const uuidIndex = args.indexOf('-pluginUUID') + 1;
@@ -26,11 +26,36 @@ function frame(text) {
   return Buffer.concat([header, data]);
 }
 let child, upstream, queue = [];
+let childShutdown;
+let pickerPending = false;
+function openScreenSharePicker(context) {
+  if (pickerPending) return;
+  pickerPending = true;
+  execFile(path.join(__dirname, 'AjazzDiscord.exe'), ['--open-share-picker'], {
+    windowsHide: true, timeout: 4500
+  }, error => {
+    pickerPending = false;
+    log(error ? 'screen share picker unavailable' : 'screen share picker requested');
+    if (error && upstream?.readyState === WebSocket.OPEN) {
+      upstream.send(JSON.stringify({ event: 'showAlert', context }));
+    }
+  });
+}
+
 const server = net.createServer(socket => {
   if (upstream) return socket.destroy();
-  let pending = Buffer.alloc(0), handshake = false, fragment = '';
+  let pending = Buffer.alloc(0), handshake = false, fragment = '', localClosed = false;
+  const actionsByContext = new Map();
+  const screenShareButtons = new Map();
   socket.on('error', e => log('local socket ' + e.code));
-  socket.on('close', () => { upstream?.close(); child?.kill(); server.close(); });
+  socket.on('close', hadError => {
+    localClosed = true;
+    log('local socket closed error=' + hadError);
+    upstream?.close();
+    server.close();
+    // Give a child that closed its socket time to report its own exit code.
+    childShutdown = setTimeout(() => child?.kill(), 500);
+  });
   socket.on('data', data => {
     pending = Buffer.concat([pending, data]);
     if (!handshake) {
@@ -43,30 +68,50 @@ const server = net.createServer(socket => {
       upstream = new WebSocket('ws://127.0.0.1:' + args[portIndex]);
       upstream.onopen = () => { queue.forEach(x => upstream.send(x)); queue = []; };
       upstream.onerror = () => log('upstream error');
-      upstream.onclose = () => { socket.end(); child?.kill(); server.close(); };
+      upstream.onclose = event => {
+        log('upstream closed code=' + event.code);
+        if (!localClosed) {
+          socket.end(); child?.kill(); server.close();
+        }
+      };
       upstream.onmessage = event => {
         const message = JSON.parse(event.data);
         normalizeEvent(message, pluginUUID);
+        if (message.event === 'willAppear') {
+          actionsByContext.set(message.context, message.action);
+          if (message.action === screenShareActionId) {
+            screenShareButtons.set(message.context, { state: message.payload?.state === 1 ? 1 : 0 });
+          }
+        }
+        if (message.event === 'willDisappear') {
+          actionsByContext.delete(message.context);
+          screenShareButtons.delete(message.context);
+        }
         if (message.event === 'didReceiveGlobalSettings') log('global settings received context=' + !!message.context + ' settingsPresent=' + !!message.payload?.settings + ' fields=' + Object.keys(message.payload?.settings || {}).filter(k => /auth|token|expir/i.test(k)).join(','));
         log('host ' + message.event + ' action=' + (message.action || '') + ' controller=' + (message.payload?.controller || '') + ' state=' + message.payload?.state + ' context=' + message.context + ' device=' + message.device);
-        socket.write(frame(JSON.stringify(message)));
+        const shareAction = screenShareKeyAction(message, screenShareButtons.get(message.context));
+        if (shareAction === 'forward') socket.write(frame(JSON.stringify(message)));
+        else if (shareAction === 'openPicker') openScreenSharePicker(message.context);
       };
     }
-    while (pending.length >= 2) {
-      const opcode = pending[0] & 15, fin = pending[0] & 128, masked = pending[1] & 128;
-      let length = pending[1] & 127, offset = 2;
-      if (length === 126) { if (pending.length < 4) return; length = pending.readUInt16BE(2); offset = 4; }
-      if (length === 127) { if (pending.length < 10) return; length = Number(pending.readBigUInt64BE(2)); offset = 10; }
-      if (length > 32 * 1024 * 1024) return socket.destroy();
-      const maskOffset = offset; if (masked) offset += 4;
-      if (pending.length < offset + length) return;
-      const payload = Buffer.from(pending.subarray(offset, offset + length));
-      if (masked) for (let i = 0; i < length; i++) payload[i] ^= pending[maskOffset + i % 4];
-      pending = pending.subarray(offset + length);
-      if (opcode === 8) { socket.end(); upstream?.close(); return; }
+    while (pending.length) {
+      let incoming;
+      try {
+        incoming = readFrame(pending);
+      } catch (error) {
+        log(error.message);
+        return socket.destroy();
+      }
+      if (!incoming) return;
+      const { opcode, final, payload, bytesRead } = incoming;
+      pending = pending.subarray(bytesRead);
+      if (opcode === 8) {
+        log('local close frame code=' + (payload.length >= 2 ? payload.readUInt16BE(0) : 'none'));
+        socket.end(); upstream?.close(); return;
+      }
       if (opcode === 9) { const pong = frame(payload); pong[0] = 0x8a; socket.write(pong); continue; }
       if (opcode !== 1 && opcode !== 0) continue;
-      fragment += payload.toString(); if (!fin) continue;
+      fragment += payload.toString(); if (!final) continue;
       const message = JSON.parse(fragment);
       if (message.event === 'logMessage') {
         const value = JSON.stringify(message.payload || {});
@@ -77,10 +122,22 @@ const server = net.createServer(socket => {
           [/token.{0,12}expired/i, 'token_expired'], [/token.{0,12}revoked/i, 'token_revoked'],
           [/invalid.{0,12}scope/i, 'invalid_scope'],
         ].filter(([pattern]) => pattern.test(value)).map(([, reason]) => reason);
-        log('diagnostic ' + tags.join(' ').slice(0, 600) + ' reasons=' + reasons.join(','));
+        const rpc = value.match(/(?:Discord RPC request failed: error_code=\d+|(?:Request: command=|Response: command=)(?:GET_GUILDS?|GET_CHANNELS?|GET_SELECTED_VOICE_CHANNEL|SUBSCRIBE)\b|Failed to process Discord authorization response|Discord RPC authentication succeeded)/g) || [];
+        log('diagnostic ' + tags.join(' ').slice(0, 600) + ' reasons=' + reasons.join(',') + ' rpc=' + rpc.join(','));
       }
-      log('plugin ' + message.event + ' state=' + message.payload?.state + ' context=' + message.context + ' disabled=' + !!message.payload?.disabled + ' unauthorized=' + !!message.payload?.unauthorized + ' underauthorized=' + !!message.payload?.underauthorized);
-      if (upstream?.readyState === 1) upstream.send(fragment); else queue.push(fragment);
+      const missingScopes = message.payload?.underauthorized;
+      if (message.event === 'sendToPropertyInspector' && /\.channel\.(?:text|voice)$/.test(actionsByContext.get(message.context) || '')) {
+        const { servers, channels } = message.payload || {};
+        log('channel settings action=' + actionsByContext.get(message.context) +
+          ' servers=' + (servers ? Object.keys(servers).length : 'missing') +
+          ' channels=' + (channels ? Object.keys(channels).length : 'missing'));
+      }
+      log('plugin ' + message.event + ' state=' + message.payload?.state + ' context=' + message.context + ' disabled=' + !!message.payload?.disabled + ' unauthorized=' + !!message.payload?.unauthorized + ' underauthorized=' + !!missingScopes + (Array.isArray(missingScopes) ? ' missingScopeCount=' + missingScopes.length : ''));
+      const streamImages = screenShareImages(message, screenShareButtons.get(message.context));
+      if (streamImages) log('screen share icon ' + streamImages[streamImages.length - 1].payload.image);
+      for (const outgoing of streamImages ? streamImages.map(image => JSON.stringify(image)) : [fragment]) {
+        if (upstream?.readyState === 1) upstream.send(outgoing); else queue.push(outgoing);
+      }
       fragment = '';
     }
   });
@@ -95,5 +152,9 @@ server.listen(0, '127.0.0.1', () => {
   }
   child = spawn(path.join(__dirname, 'ESDDiscord.exe'), childArgs, { cwd: __dirname, windowsHide: true });
   child.on('error', e => { log('launch ' + e.code); process.exit(1); });
-  child.on('exit', code => { log('exit ' + code); process.exit(code || 0); });
+  child.on('exit', (code, signal) => {
+    clearTimeout(childShutdown);
+    log('exit ' + code + ' signal=' + (signal || 'none'));
+    process.exit(code || 0);
+  });
 });

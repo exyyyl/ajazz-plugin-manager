@@ -9,7 +9,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Bridge syntax check failed.' }
 $releaseRoot = Join-Path $PSScriptRoot 'release'
 $stage = Join-Path $PSScriptRoot ('build\release-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$stage\runtime",$releaseRoot -Force | Out-Null
-foreach ($file in @('Build-Plugin.ps1','Install-Plugin.ps1','Localize-Profiles.ps1','Launcher.cs','bridge.cjs','compatibility.cjs','ru.json','README.md')) {
+foreach ($file in @('Build-Plugin.ps1','Install-Plugin.ps1','Localize-Profiles.ps1','Launcher.cs','ScreenSharePicker.cs','ScreenSharePI.js','bridge.cjs','compatibility.cjs','ru.json','README.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage
 }
 if ($BundleOfficialPlugin) {
